@@ -1,0 +1,167 @@
+# 안전 점수 프로파일
+#
+# 지표별(M-01~M-14) 구조. 아래 값은 전부 레퍼런스 원본에서 그대로 가져온
+# 값이고, 수치별 layer/source/validated 는 맨 아래 `provenance` 에 두고
+# evaluator 가 scoring_profile.snapshot.yaml 에 옮겨 쓴다.
+# M-01·M-02 는 nuPlan 곱셈 방식으로 두었다.
+#
+# 결합 방식: M-01·M-02 곱셈 항(gate) × [M-03·M-04·comfort·M-12·M-14 가중
+# 평균]. 가중치는 아래 combine 의 주석 참고 [2026-09-26 — 종전 동일 1/5 를
+# NAVSIM v2 Table 1 기반으로 교체]. [M-14 신설로 5→6종, 2026-09-23]
+# [2026-09-26 — M-06·M-07 두 항을 승차감 항목 comfort 하나로 교체, 6→5종]
+
+schema_version: 2
+
+metrics:
+  # M-01 충돌 여부 · M-02 충돌 횟수 — 팀 결정. nuPlan 방식,
+  # 결과는 총점 전체에 곱한다 (다른 6개 지표 점수와는 결합 위치가 다르다).
+  M-01_M-02:
+    mode: multiplier
+    applies_to: total_score
+    source: "nuPlan (ICRA 2024, arXiv:2403.04133) 표 II · 부록, devkit 코드"
+    rule:
+      no_collision: 1.0                 # 충돌 없음
+      static_object_single: 0.5         # 정적 물체 1건
+      static_object_multi: 0.0          # 정적 물체 2건 이상
+      pedestrian_or_cyclist_or_vehicle: 0.0   # 보행자·자전거·차량 1건 이상
+
+  # M-03 차량 종렬 거리 [정의 자체가 바뀜].
+  # 매 tick SSD(정지시거) 대비 이진 판정(safe_distance.py)을 채점 구간
+  # 전체의 위반 비율로 압축한 값을 그대로 1에서 뺀다 — 위반 비율이 낮을수록
+  # (=안전할수록) 점수가 높다. 이 압축 방법 자체는 문헌 근거가 없음
+  # (Como·Wishart 2022 도 이 지점을 미해결로
+  # 남김). safe_distance_violation_ratio 가 None(앞차가 한 번도 없었음)이면
+  # 어길 대상이 없었으므로 통과(1.0) — M-04 의 no_collision_predicted_score 와
+  # 같은 처리다. 결측으로 빼고 재정규화하지 않는다 [2026-09-27 결정].
+  M-03:
+    mode: safe_distance_violation_ratio
+    no_lead_vehicle_score: 1.0
+
+  # M-04 최저 TTC — nuPlan devkit 코드 원본(least_min_ttc).
+  M-04:
+    mode: threshold_binary
+    threshold_s: 0.95    # 이 값 초과면 1, 이하면 0
+    # 예측 구간 안에 충돌 예측이 없으면(TTC 값 없음) 통과 — nuPlan 은 이 경우 TTC 를
+    # inf 로 두고 통과로 센다. 결측으로 빼고 재정규화하지 않는다 [2026-09-25 결정].
+    no_collision_predicted_score: 1.0
+    # 예측 구간(3.0 s)·간격(0.1 s)은 이 파일이 아니라 metrics.py 상수다 — 종전의
+    # time_horizon_s·time_step_s 는 코드가 읽지 않는 값이라 뺐다 [2026-09-26].
+    # 값·근거는 snapshot 의 `constants`(score_constants.py)에 남는다.
+    source: "nuPlan devkit, time_to_collision_within_bound.py"
+
+  # 승차감 항목 [2026-09-26] — M-06·M-07 을 개별 산입하지 않고 이 항목 하나로
+  # 넣는다(M-06·M-07 의 결과 값·GUI 표시는 그대로). nuPlan devkit
+  # `ego_is_comfortable` 의 여섯 판정(임계 = devkit simulation_metric/low_level
+  # 의 *_statistics.yaml 원본값, 엄격 부등호)을 Bench2Drive(NeurIPS 2024 D&B,
+  # p.7~8) 「Segment Smoothness」처럼 1 s 구간마다 매겨 **합격 구간 비율**을
+  # 점수로 쓴다. 구간이 없으면(주행 1 s 미만) 판정할 구간이 없어 통과(1.0) —
+  # 결측으로 빼고 재정규화하지 않는다 [2026-09-27 결정].
+  # 구간 길이(1 s)·평활 창·미분 창은 dynamics.py 상수(`COMFORT_SEGMENT_S` 등)에
+  # 있고 이 파일은 임계만 가진다. 구간 길이와 「평활 뒤 구간 분할」은 프로젝트
+  # 정의(D) — Bench2Drive 논문은 "20 timestep"(CARLA 20 Hz = 1 s)만 적는다.
+  comfort:
+    mode: segment_within_bound_ratio
+    min_lon_accel_mps2: -4.05     # ego_lon_acceleration
+    max_lon_accel_mps2: 2.40
+    max_abs_lat_accel_mps2: 4.89  # ego_lat_acceleration
+    max_abs_yaw_rate_rps: 0.95    # ego_yaw_rate
+    max_abs_yaw_accel_rps2: 1.93  # ego_yaw_acceleration
+    max_abs_lon_jerk_mps3: 4.13   # ego_lon_jerk
+    max_abs_mag_jerk_mps3: 8.37   # ego_jerk (가속도 크기의 변화율)
+    no_segment_score: 1.0
+    source: "nuPlan devkit ego_is_comfortable + *_statistics.yaml · Bench2Drive p.7 식(4)·p.8 Segment Smoothness"
+
+  # M-12 완주율 — 비율 그대로 사용. CARLA Leaderboard 의 Route Completion
+  # (「경로 거리 중 주행한 비율」)과 같은 정의다 [2026-09-26 출처 정정 — 종전
+  # 표기 「nuPlan·NAVSIM 진행률」은 전문가·안전 상한 대비라 정의가 다르다].
+  M-12:
+    mode: ratio
+    source: "CARLA Leaderboard 1.0·2.1 Route Completion (Bench2Drive p.7 식(1) 인용)"
+
+  # M-14 노선이탈(신설). SafeBench RF(route following
+  # stability) 정규화 g = 1 - min(m/m_max, 1) — m_max 는 RF 의 x_max = 5 m
+  # (SafeBench arXiv 2206.09682 부록 A.4 "we first set x_max to 5" · 공개 코드
+  # metric_util.py `distance_to_route: 5`). RF 는 참조 경로와의 **평균** 거리,
+  # M-14 는 **최댓값**이라 집계가 다르다 [2026-09-26 정정 — 종전 50 은 표 9 의
+  # OR(도로 밖 주행 거리) 기준값이라 M-14(경로 수직 거리)와 정의가 달랐다].
+  # 표본이 전부 정적 장애물 회피 구간이면(판정할 표본 없음) 통과(1.0) —
+  # 결측으로 빼고 재정규화하지 않는다 [2026-09-27 결정].
+  #
+  # [2026-12-03 개정 — m_max 5 m → 차로 기준 정규화 `lane_relative`]
+  #   g = 1 - min(r, 1), r = 표본별 「수직 거리 / (차로 폭/2 + 차 폭/2)」의
+  #   최댓값(route_departure.py `departure_ratio`). 분모는 ego 중심이 그만큼
+  #   벗어나면 차체 전체가 차로 밖에 있게 되는 거리다(3.5 m 차로 2.83 m ·
+  #   4.0 m 차로 3.08 m — 차 폭 2.163 m). 고정 5 m 는 차가 옆 차로로 완전히
+  #   넘어가도 0.43 점이 남았다. 녹화 22회 재채점: 정상 주행(최대 0.009 m)
+  #   S14 0.997~0.999, 회전 중 차선 이탈(1.13·1.52 m) 0.63·0.51.
+  #   이 모드에는 조정할 수치가 없다(차로 폭은 지도, 차 폭은 GT 에서 온다).
+  #   경로 시작점 앞·끝점 뒤로 투영된 표본은 뺀다(출발 위치 0.34 m 가 이탈로
+  #   잡히던 결함 — route_departure.py).
+  M-14:
+    mode: lane_relative
+    no_sample_score: 1.0
+    source: "차체 전체가 차로를 벗어나는 거리(차로 폭/2 + 차 폭/2)로 정규화 — 2026-12-03 PAVE 녹화 검증. 종전 SafeBench RF x_max 5 m 대체"
+
+# 최종 결합 — safety_score.value = gate × weighted_average
+# gate 는 M-01_M-02.rule 의 값. weighted_average 는 아래 다섯 서브스코어를
+# 각 weight 로 가중평균한다(가중치 합으로 나눠 정규화). 결측 재정규화는 없다
+# [2026-09-27] — 판정 대상이 없는 지표는 통과(1.0)로 채우고(nuPlan 방식), 경로·
+# 궤적을 못 받은 실행은 채점 불가(상태 C)라 산식에 오지 않는다.
+#
+# [가중치 — 2026-09-26] NAVSIM v2 EPDMS 의 가중평균 항 가중치를 대응 항목에
+# 그대로 쓴다 — Cao 외, "Pseudo-Simulation for Autonomous Driving", CoRL 2025
+# (PMLR v305, arXiv 2506.04218) Table 1: EP 5 · TTC 5 · LK 2 · HC 2 · EC 2.
+#   M-12 ↔ EP(5) · comfort ↔ 승차감(2 — HC·EC 둘을 하나로 합쳤으므로
+#   하나의 몫) · M-14 ↔ LK(2)                                     [B-bench]
+#   M-03·M-04 ↔ TTC 몫 5 를 반씩(2.5 · 2.5) [팀 결정]. 둘 다
+#   「앞차와의 여유」(M-03 거리 · M-04 시간)를 보는 지표라 한 몫으로 묶는다
+#   — 각자 5 를 주면 앞차 간격 관련 비중이 10/19 ≈ 53% 로 커진다. 반씩
+#   나누면 5/14 ≈ 36% 로 NAVSIM v2 의 TTC 비중(5/16 ≈ 31%)에 가깝다.
+#   몫(5)은 NAVSIM(B), 반씩 나누는 것은 팀 정책(D) — 벤치마크에 「비슷한
+#   지표가 한 가중치를 나눠 쓴」 선례는 없다.                  [D 정책]
+# 가중치 값을 그렇게 정한 이유는 NAVSIM v2 논문에도 없다(원조 Hydra-MDP++
+# arXiv 2503.12820 식 (14) 는 LK·EC 가 5 였다) — 「관행」 까지만 주장한다.
+combine:
+  gate: M-01_M-02
+  weighted_average:
+    M-03: 2.5
+    M-04: 2.5
+    comfort: 2
+    M-12: 5
+    M-14: 2
+
+# [2026-09-26] 수치별 근거 — 위 metrics·combine 의
+# **모든 수치**가 여기 한 줄씩 있어야 한다(`safety_score_engine.provenance_errors`
+# 가 빠진 것·남는 것을 잡는다). evaluator 가 snapshot 의 `weights`·
+# `normalization` 에 값과 함께 옮겨 쓴다. layer: B 문헌·벤치마크 · C PAVE 실측
+# 보정 · D 팀 정책 (A 는 enum 에 없다). validated: 실측으로 확인됐는가 — 전부
+# 미확인. layer 는 검증으로 바뀌지 않는다.
+provenance:
+  weights:
+    M-03: {layer: D, source: "팀 결정 — NAVSIM v2 EPDMS Table 1(arXiv 2506.04218) TTC 몫 5 를 M-03·M-04 가 반씩(2.5) 나눔. 나누는 것은 팀 정책", validated: false}
+    M-04: {layer: D, source: "팀 결정 — NAVSIM v2 EPDMS Table 1(arXiv 2506.04218) TTC 몫 5 를 M-03·M-04 가 반씩(2.5) 나눔. 나누는 것은 팀 정책", validated: false}
+    comfort: {layer: B, source: "NAVSIM v2 EPDMS Table 1 — Cao 외, Pseudo-Simulation for Autonomous Driving, CoRL 2025 (arXiv 2506.04218) HC·EC 2 (둘을 하나로 합쳐 한 몫)", validated: false}
+    M-12: {layer: B, source: "NAVSIM v2 EPDMS Table 1 — Cao 외, Pseudo-Simulation for Autonomous Driving, CoRL 2025 (arXiv 2506.04218) EP 5", validated: false}
+    M-14: {layer: B, source: "NAVSIM v2 EPDMS Table 1 — Cao 외, Pseudo-Simulation for Autonomous Driving, CoRL 2025 (arXiv 2506.04218) LK 2", validated: false}
+  metrics:
+    M-01_M-02:
+      rule.no_collision: {layer: B, source: "nuPlan (ICRA 2024, arXiv:2403.04133) 표 II · devkit no_ego_at_fault_collisions.py", validated: false}
+      rule.static_object_single: {layer: B, source: "nuPlan (ICRA 2024, arXiv:2403.04133) 표 II · devkit no_ego_at_fault_collisions.py", validated: false}
+      rule.static_object_multi: {layer: B, source: "nuPlan (ICRA 2024, arXiv:2403.04133) 표 II · devkit no_ego_at_fault_collisions.py", validated: false}
+      rule.pedestrian_or_cyclist_or_vehicle: {layer: B, source: "nuPlan (ICRA 2024, arXiv:2403.04133) 표 II · devkit no_ego_at_fault_collisions.py", validated: false}
+    M-04:
+      threshold_s: {layer: B, source: "nuPlan devkit time_to_collision_within_bound.py least_min_ttc 0.95", validated: false}
+      no_collision_predicted_score: {layer: B, source: "nuPlan devkit time_to_collision_within_bound.py — 충돌 예측 없음은 inf 로 통과", validated: false}
+    M-03:
+      no_lead_vehicle_score: {layer: D, source: "팀 결정 — 앞차 없음은 통과. nuPlan TTC 의 「대상 없음 = 통과」 처리를 M-03 에 적용", validated: false}
+    comfort:
+      min_lon_accel_mps2: {layer: B, source: "nuPlan devkit ego_is_comfortable + simulation_metric/low_level *_statistics.yaml", validated: false}
+      max_lon_accel_mps2: {layer: B, source: "nuPlan devkit ego_is_comfortable + simulation_metric/low_level *_statistics.yaml", validated: false}
+      max_abs_lat_accel_mps2: {layer: B, source: "nuPlan devkit ego_is_comfortable + simulation_metric/low_level *_statistics.yaml", validated: false}
+      max_abs_yaw_rate_rps: {layer: B, source: "nuPlan devkit ego_is_comfortable + simulation_metric/low_level *_statistics.yaml", validated: false}
+      max_abs_yaw_accel_rps2: {layer: B, source: "nuPlan devkit ego_is_comfortable + simulation_metric/low_level *_statistics.yaml", validated: false}
+      max_abs_lon_jerk_mps3: {layer: B, source: "nuPlan devkit ego_is_comfortable + simulation_metric/low_level *_statistics.yaml", validated: false}
+      max_abs_mag_jerk_mps3: {layer: B, source: "nuPlan devkit ego_is_comfortable + simulation_metric/low_level *_statistics.yaml", validated: false}
+      no_segment_score: {layer: D, source: "팀 결정 — 1 s 구간 없음(주행 1 s 미만)은 통과. nuPlan 의 「대상 없음 = 통과」 처리를 적용", validated: false}
+    M-14:
+      no_sample_score: {layer: D, source: "팀 결정 — 표본이 전부 회피 구간이면 통과. nuPlan 의 「대상 없음 = 통과」 처리를 적용", validated: false}
